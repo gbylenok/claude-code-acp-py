@@ -338,8 +338,9 @@ class AcpClient:
         # Apply pending model if one was set before session creation
         if self._pending_model:
             try:
-                await self._connection.set_session_model(
-                    model_id=self._pending_model,
+                await self._connection.set_config_option(
+                    config_id="model",
+                    value=self._pending_model,
                     session_id=self._session_id,
                 )
                 logger.info(f"Applied pending model '{self._pending_model}' to session {self._session_id}")
@@ -413,8 +414,9 @@ class AcpClient:
             logger.info(f"Model '{model}' stored, will be applied when session is created")
             return
 
-        await self._connection.set_session_model(
-            model_id=model,
+        await self._connection.set_config_option(
+            config_id="model",
+            value=model,
             session_id=self._session_id,
         )
         logger.info(f"Model set to '{model}'")

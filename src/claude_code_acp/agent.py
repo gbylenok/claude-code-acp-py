@@ -18,34 +18,34 @@ from acp import (
     NewSessionResponse,
     PromptResponse,
     SetSessionModeResponse,
-    start_tool_call,
-    text_block,
-    update_agent_message,
-    update_agent_thought,
-    update_tool_call,
 )
 from acp.interfaces import Client
 from acp.schema import (
     AgentCapabilities,
+    AgentMessageChunk,
+    AgentThoughtChunk,
     AudioContentBlock,
     AvailableCommand,
     AvailableCommandInput,
+    AvailableCommandsUpdate,
     ClientCapabilities,
     EmbeddedResourceContentBlock,
     HttpMcpServer,
     ImageContentBlock,
     Implementation,
     McpServerStdio,
-    ModelInfo,
     PermissionOption,
     PromptCapabilities,
     ResourceContentBlock,
     SessionCapabilities,
-    SessionModelState,
+    SessionConfigOptionSelect,
+    SessionConfigSelectOption,
+    SetSessionConfigOptionResponse,
     SseMcpServer,
     TextContentBlock,
+    ToolCallProgress,
+    ToolCallStart,
 )
-from acp.helpers import update_available_commands
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -181,8 +181,8 @@ class ClaudeAcpAgent(Agent):
 
         logger.info(f"New session created: {session_id} in {cwd} with {len(sdk_mcp_servers)} MCP servers")
 
-        # Build models state from server_info
-        models_state = self._build_models_state(server_info)
+        # Advertise model selection through session configuration options.
+        model_option = self._build_model_option(server_info)
 
         # Schedule sending AvailableCommandsUpdate after returning response
         # (similar to TypeScript's setTimeout approach)
@@ -191,7 +191,7 @@ class ClaudeAcpAgent(Agent):
 
         return NewSessionResponse(
             session_id=session_id,
-            models=models_state,
+            config_options=[model_option] if model_option else None,
             modes={
                 "current_mode_id": "default",
                 "available_modes": [
@@ -507,21 +507,21 @@ class ClaudeAcpAgent(Agent):
                     if remaining:
                         await self._conn.session_update(
                             session_id,
-                            update_agent_message(text_block(remaining)),
+                            AgentMessageChunk(content=TextContentBlock(text=remaining)),
                         )
                     continue
                 # Clear any streamed text and send full message
                 session.streamed_text = ""
                 await self._conn.session_update(
                     session_id,
-                    update_agent_message(text_block(block.text)),
+                    AgentMessageChunk(content=TextContentBlock(text=block.text)),
                 )
 
             elif isinstance(block, ThinkingBlock):
                 # Thinking/reasoning content
                 await self._conn.session_update(
                     session_id,
-                    update_agent_thought(text_block(block.thinking)),
+                    AgentThoughtChunk(content=TextContentBlock(text=block.thinking)),
                 )
 
             elif isinstance(block, ToolUseBlock):
@@ -530,7 +530,7 @@ class ClaudeAcpAgent(Agent):
 
                 await self._conn.session_update(
                     session_id,
-                    start_tool_call(
+                    ToolCallStart(
                         tool_call_id=block.id,
                         title=self._get_tool_title(block.name, block.input),
                         status="pending",
@@ -544,7 +544,7 @@ class ClaudeAcpAgent(Agent):
 
                 await self._conn.session_update(
                     session_id,
-                    update_tool_call(
+                    ToolCallProgress(
                         tool_call_id=block.tool_use_id,
                         status=status,
                         raw_output=block.content,
@@ -565,7 +565,7 @@ class ClaudeAcpAgent(Agent):
 
                 await self._conn.session_update(
                     session_id,
-                    update_tool_call(
+                    ToolCallProgress(
                         tool_call_id=block.tool_use_id,
                         status=status,
                         raw_output=block.content,
@@ -592,7 +592,7 @@ class ClaudeAcpAgent(Agent):
                         self._sessions[session_id].streamed_text += text
                     await self._conn.session_update(
                         session_id,
-                        update_agent_message(text_block(text)),
+                        AgentMessageChunk(content=TextContentBlock(text=text)),
                     )
 
             elif delta_type == "thinking_delta":
@@ -600,7 +600,7 @@ class ClaudeAcpAgent(Agent):
                 if thinking:
                     await self._conn.session_update(
                         session_id,
-                        update_agent_thought(text_block(thinking)),
+                        AgentThoughtChunk(content=TextContentBlock(text=thinking)),
                     )
 
     def _get_tool_title(self, tool_name: str, tool_input: dict[str, Any]) -> str:
@@ -739,8 +739,10 @@ class ClaudeAcpAgent(Agent):
             logger.warning(f"Failed to get server info: {e}")
             return None
 
-    def _build_models_state(self, server_info: dict[str, Any] | None) -> SessionModelState | None:
-        """Build SessionModelState from server_info."""
+    def _build_model_option(
+        self, server_info: dict[str, Any] | None, current_model: str | None = None
+    ) -> SessionConfigOptionSelect | None:
+        """Build the model selector from Claude SDK server information."""
         if server_info is None or "models" not in server_info:
             return None
 
@@ -749,27 +751,33 @@ class ClaudeAcpAgent(Agent):
             return None
 
         available_models = []
-        current_model_id = "default"
+        current_model_id = current_model or "default"
 
         for model in models_data:
             model_id = model.get("value", "")
             available_models.append(
-                ModelInfo(
-                    model_id=model_id,
+                SessionConfigSelectOption(
+                    value=model_id,
                     name=model.get("displayName", model_id),
                     description=model.get("description"),
                 )
             )
             # First model is usually the default
-            if not current_model_id or model_id == "default":
+            if current_model is None and len(available_models) == 1:
                 current_model_id = model_id
 
         if not available_models:
             return None
 
-        return SessionModelState(
-            available_models=available_models,
-            current_model_id=current_model_id,
+        if current_model and all(option.value != current_model for option in available_models):
+            available_models.append(SessionConfigSelectOption(value=current_model, name=current_model))
+
+        return SessionConfigOptionSelect(
+            id="model",
+            name="Model",
+            category="model",
+            options=available_models,
+            current_value=current_model_id,
         )
 
     async def _send_available_commands(
@@ -824,7 +832,7 @@ class ClaudeAcpAgent(Agent):
             try:
                 await self._conn.session_update(
                     session_id,
-                    update_available_commands(available_commands),
+                    AvailableCommandsUpdate(available_commands=available_commands),
                 )
                 logger.info(f"Sent {len(available_commands)} available commands for session {session_id}")
             except Exception as e:
@@ -933,10 +941,8 @@ class ClaudeAcpAgent(Agent):
         model_id: str,
         session_id: str,
         **kwargs: Any,
-    ):
-        """Set the model for a session."""
-        from acp.schema import SetSessionModelResponse
-
+    ) -> SetSessionConfigOptionResponse:
+        """Set the model for a session (also used by the in-process client)."""
         session = self._sessions.get(session_id)
         if session:
             logger.info(f"Setting model for session {session_id}: {model_id}")
@@ -952,7 +958,28 @@ class ClaudeAcpAgent(Agent):
         else:
             logger.warning(f"Session not found for model change: {session_id}")
 
-        return SetSessionModelResponse()
+        model_option = self._build_model_option(
+            session.server_info if session else None, current_model=model_id
+        )
+        if model_option is None:
+            model_option = SessionConfigOptionSelect(
+                id="model",
+                name="Model",
+                category="model",
+                current_value=model_id,
+                options=[SessionConfigSelectOption(value=model_id, name=model_id)],
+            )
+        return SetSessionConfigOptionResponse(config_options=[model_option])
+
+    async def set_config_option(
+        self, config_id: str, session_id: str, value: str | bool, **kwargs: Any
+    ) -> SetSessionConfigOptionResponse:
+        """Update session configuration using the ACP 1.x API."""
+        if session_id not in self._sessions:
+            raise ValueError(f"Session not found: {session_id}")
+        if config_id != "model" or not isinstance(value, str):
+            raise ValueError(f"Unsupported configuration option: {config_id}")
+        return await self.set_session_model(model_id=value, session_id=session_id)
 
     # --- Lifecycle Methods ---
 

@@ -30,7 +30,7 @@ async def run() -> None:
 
     agent = ClaudeAcpAgent()
     try:
-        # Enable unstable protocol to support set_session_model
+        # Enable unstable protocol to support session listing, forking, and resuming
         await run_agent(agent, use_unstable_protocol=True)
     finally:
         await agent.close()

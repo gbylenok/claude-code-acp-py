@@ -1,8 +1,18 @@
 """Unit tests for ClaudeClient."""
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from claude_code_acp.client import ClaudeClient, ClaudeEvents
+
+
+@pytest.fixture(autouse=True)
+def mock_server_info(monkeypatch):
+    # Session lifecycle tests should not launch Claude CLI for server discovery.
+    monkeypatch.setattr(
+        "claude_code_acp.agent.ClaudeAcpAgent._get_server_info", AsyncMock(return_value=None)
+    )
 
 
 class TestClaudeEvents:

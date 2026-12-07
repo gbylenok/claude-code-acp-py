@@ -1,5 +1,7 @@
 """Unit tests for ClaudeAcpAgent."""
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from claude_code_acp.agent import ClaudeAcpAgent, Session
@@ -183,6 +185,11 @@ class TestClaudeAcpAgent:
 
 class TestAgentAsyncMethods:
     """Tests for async methods of ClaudeAcpAgent."""
+
+    @pytest.fixture(autouse=True)
+    def mock_server_info(self, monkeypatch):
+        # Unit tests must not launch Claude CLI to discover commands and models.
+        monkeypatch.setattr(ClaudeAcpAgent, "_get_server_info", AsyncMock(return_value=None))
 
     @pytest.mark.asyncio
     async def test_initialize_response(self):
